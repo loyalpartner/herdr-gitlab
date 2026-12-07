@@ -1,11 +1,11 @@
 // The side panel: the focused terminal's project, its branch pipeline and open merge requests.
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { spaces, panes, focused, theme, window, checking } from "herdr";
-import { remoteOf, fetchProject } from "./gitlab.js";
-import { ACTIVE, SPINNER, ago, dur, openUrl, icon, tint, statusIcon, statusPill, stageBar, iconButton, segmented } from "./ui.js";
+import { remoteOf, loggedIn, fetchProject, fetchTrace, retryJob, ERROR_LINE } from "./gitlab.js";
+import { ACTIVE, SPINNER, ago, dur, openUrl, copyText, icon, tint, statusIcon, statusPill, stageBar, iconButton, segmented } from "./ui.js";
 
-const IDLE_MS = 60000, RUNNING_MS = 15000, TICK_MS = 5000;
+const IDLE_MS = 60000, RUNNING_MS = 15000, TICK_MS = 5000, FRESH_MS = 30000, CACHE_MAX = 30;
 
 function location() {
   const space = spaces().find((s) => s.active), f = focused();
@@ -24,6 +24,13 @@ export class Panel {
     this.filter = "mine";
     this.expanded = new Set();
     this.seq = 0;
+    this.openLogs = new Set();  // job ids whose log is shown
+    this.traces = new Map();    // job id -> { state: "loading" | "ok" | "error", lines, error, scroll, toBottom }
+    this.notes = new Map();     // job id -> a short confirmation ("已复制")
+    this.autoFor = null;        // the failed pipeline already auto-expanded
+    this.remotes = new Map();   // [on, cwd] -> { url, remote }
+    this.cache = new Map();     // [on, host, path, branch] -> { data, at }, oldest first
+    try { this.cache = new Map(JSON.parse(localStorage.getItem("cache") ?? "[]")); } catch { /* start empty */ }
     if (checking()) return;
     cx.timer.every(TICK_MS, (cx) => this.tick(cx));
   }
@@ -35,24 +42,57 @@ export class Panel {
   }
 
   // The focused folder changed: find its remote, then load, all in one task.
+  // The focused folder changed. Show what is cached for it at once, then refresh in the background.
   retarget(loc, cx) {
     const key = JSON.stringify([loc.on, loc.cwd, loc.branch]);
     if (this.ctx?.key === key) return;
-    const sameRepo = this.ctx && this.ctx.cwd === loc.cwd && this.ctx.on === loc.on;
-    this.ctx = { key, ...loc, remote: sameRepo ? this.ctx.remote : undefined, url: sameRepo ? this.ctx.url : null };
-    if (!sameRepo) { this.data = null; this.error = null; this.expanded.clear(); }
+    const known = loc.cwd ? this.remotes.get(JSON.stringify([loc.on, loc.cwd])) : null;
+    this.ctx = { key, ...loc, remote: known ? known.remote : undefined, url: known?.url ?? null };
+    const cached = this.cached();
+    if (this.data?.path !== cached?.data.path) this.expanded.clear();
+    this.data = cached?.data ?? null;
+    this.fetchedAt = cached?.at ?? 0;
+    this.error = null;
     const seq = ++this.seq;
     this.loading = false;
     if (checking() || !loc.cwd) return;
     cx.spawn(async (cx) => {
       if (this.ctx.remote === undefined) {
-        try { Object.assign(this.ctx, await remoteOf(loc.cwd, loc.on)); }
-        catch { Object.assign(this.ctx, { url: null, remote: null }); }
+        let found;
+        try {
+          found = await remoteOf(loc.cwd, loc.on);
+          // A GitHub or other remote is not ours: only hosts glab is logged in to.
+          if (found.remote && !(await loggedIn(found.remote.host, loc.on))) found.remote = null;
+        } catch { found = { url: null, remote: null }; }
+        this.remotes.set(JSON.stringify([loc.on, loc.cwd]), found);
         if (seq !== this.seq) return;
+        Object.assign(this.ctx, found);
+        const c = this.cached();
+        if (c) { this.data = c.data; this.fetchedAt = c.at; }
         cx.notify();
       }
+      // Seen a moment ago: the cached copy is fresh enough.
+      if (this.data && Date.now() - this.fetchedAt < FRESH_MS) return;
       await this.fetch(cx, seq);
     });
+  }
+
+  cacheKey(ctx = this.ctx) {
+    return ctx?.remote ? JSON.stringify([ctx.on, ctx.remote.host, ctx.remote.path, ctx.branch]) : null;
+  }
+
+  cached() {
+    const k = this.cacheKey();
+    return k ? this.cache.get(k) ?? null : null;
+  }
+
+  // Remember a result; keep the most recent CACHE_MAX in localStorage so a restart opens instantly.
+  remember(ctx, data) {
+    const k = this.cacheKey(ctx);
+    this.cache.delete(k);
+    this.cache.set(k, { data, at: Date.now() });
+    while (this.cache.size > CACHE_MAX) this.cache.delete(this.cache.keys().next().value);
+    try { localStorage.setItem("cache", JSON.stringify([...this.cache])); } catch { /* full or unavailable */ }
   }
 
   // Refresh button and timer: a task of its own.
@@ -71,6 +111,8 @@ export class Panel {
       const data = await fetchProject({ ...ctx.remote, ref: ctx.branch, cwd: ctx.cwd, on: ctx.on });
       if (seq !== this.seq) return;
       this.data = data; this.error = null;
+      this.remember(ctx, data);
+      this.autoExpand(cx);
     } catch (e) {
       if (seq !== this.seq) return;
       this.error = e;
@@ -90,6 +132,110 @@ export class Panel {
     // The current branch's merge request leads.
     const sorted = [...list.filter((m) => m.source === branch), ...list.filter((m) => m.source !== branch)];
     return { list: sorted, counts: { mine: mine.length, review: review.length, all: d.mrs.length } };
+  }
+
+  // A newly failed pipeline opens on its failure: failed stages expanded, first failed job's log shown.
+  autoExpand(cx) {
+    const p = this.data?.pipeline;
+    if (!p || p.status !== "failed" || this.autoFor === p.iid) return;
+    this.autoFor = p.iid;
+    let first = null;
+    for (const s of p.stages) {
+      const failed = s.jobs.filter((j) => j.status === "failed");
+      if (!failed.length) continue;
+      this.expanded.add(s.name);
+      first ??= failed[0];
+    }
+    if (first?.id && !this.openLogs.has(first.id)) this.toggleLog(first, cx);
+  }
+
+  toggleLog(j, cx) {
+    if (!j.id) return;
+    if (this.openLogs.has(j.id)) { this.openLogs.delete(j.id); cx.notify(); return; }
+    this.openLogs.add(j.id);
+    const known = this.traces.get(j.id);
+    if (!known || known.state === "error") this.loadTrace(j, cx);
+    cx.notify();
+  }
+
+  loadTrace(j, cx) {
+    const { host, path } = this.ctx.remote, on = this.ctx.on;
+    this.traces.set(j.id, { state: "loading" });
+    cx.spawn(async (cx) => {
+      try {
+        const lines = await fetchTrace({ host, path, jobId: j.id, on });
+        this.traces.set(j.id, { state: "ok", lines, scroll: ScrollHandle.new(), toBottom: true });
+      } catch (e) {
+        this.traces.set(j.id, { state: "error", error: e });
+      }
+      cx.notify();
+    });
+  }
+
+  flash(id, text, cx) {
+    this.notes.set(id, text);
+    cx.notify();
+    cx.spawn(async (cx) => { await cx.sleep(1800); if (this.notes.get(id) === text) this.notes.delete(id); cx.notify(); });
+  }
+
+  copyLog(j, lines, cx) {
+    copyText(`GitLab CI job「${j.name}」${j.status === "failed" ? "失败" : j.status}：${j.url}\n\n日志末尾：\n\`\`\`\n${lines.join("\n")}\n\`\`\`\n`);
+    this.flash(j.id, "已复制", cx);
+  }
+
+  retry(j, cx) {
+    const { host, path } = this.ctx.remote, on = this.ctx.on;
+    this.flash(j.id, "重试中…", cx);
+    cx.spawn(async (cx) => {
+      try {
+        await retryJob({ host, path, jobId: j.id, on });
+        this.flash(j.id, "已重试", cx);
+        await cx.sleep(1500);
+        this.load(cx);
+      } catch (e) {
+        this.flash(j.id, `重试失败：${e.message.slice(0, 60)}`, cx);
+      }
+    });
+  }
+
+  smallButton(t, id, name, label, action) {
+    return h_flex().id(id).h(22).px(6).gap(4).items_center().rounded(5).cursor_pointer().text_size(11).text_color(t.muted)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click((e, cx) => { cx.stop_propagation(); action(e, cx); })
+      .child(icon(name, 12, t.dim)).child(label);
+  }
+
+  logBox(t, j) {
+    const tr = this.traces.get(j.id), note = this.notes.get(j.id);
+    const box = v_flex().ml(30).mr(8).mt(2).mb(6).rounded(8).border_1().border_color(t.border).bg(t.surface).overflow_hidden();
+    if (!tr || tr.state === "loading") {
+      return box.child(h_flex().h(36).px(10).gap(6).items_center().text_size(11.5).text_color(t.dim)
+        .child(svg(SPINNER).size(12).text_color(t.dim).spin(900)).child("读取日志…"));
+    }
+    if (tr.state === "error") {
+      return box.child(h_flex().px(10).py(8).gap(6).items_center().text_size(11.5).text_color(t.ansi1)
+        .child(icon("alert", 12, t.ansi1)).child(div().flex_1().min_w(0).child(tr.error.message.slice(0, 160))));
+    }
+    const lines = tr.lines, height = Math.min(240, lines.length * 17 + 12);
+    if (tr.toBottom && lines.length) { tr.scroll.scroll_to_item(lines.length - 1); tr.toBottom = false; }
+    const canRetry = ["failed", "canceled", "success"].includes(j.status);
+    return box
+      .child(h_flex().h(30).pl(10).pr(4).gap(2).items_center().border_b(1).border_color(t.border)
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(note ? t.ansi2 : t.dim)
+          .child(note ?? `日志末尾 ${lines.length} 行`))
+        .child(this.smallButton(t, `gl-copy-${j.id}`, "copy", "复制", (_e, cx) => this.copyLog(j, lines, cx)))
+        .when(canRetry, (el) => el.child(this.smallButton(t, `gl-retry-${j.id}`, "retry", "重试", (_e, cx) => this.retry(j, cx)))))
+      .child(div().h(height).relative()
+        .child(v_flex().id(`gl-log-${j.id}`).absolute().inset_0().overflow_y_scroll().track_scroll(tr.scroll).py(6)
+          .font_family("JetBrains Mono").text_size(10.5)
+          .children(lines.map((l, i) => {
+            const bad = ERROR_LINE.test(l);
+            return div().id(`gl-l-${j.id}-${i}`).px(10).min_h(17)
+              .when(bad, (el) => el.bg(tint(t.ansi1, 0.1)).text_color(t.ansi1))
+              .when(!bad, (el) => el.text_color(t.muted))
+              .child(l);
+          })))
+        .child(Scrollbar.vertical(`gl-log-${j.id}`).absolute().inset_0()));
   }
 
   header(t) {
@@ -141,13 +287,17 @@ export class Panel {
         .child(div().text_size(11).text_color(t.dim).child(`${done}/${s.jobs.length}`))
         .child(icon(open ? "chevron-down" : "chevron-right", 13, t.dim));
       if (!open) return [row];
-      const jobs = [...s.jobs].sort((a, b) => (b.status === "failed") - (a.status === "failed")).map((j) =>
-        h_flex().id(`gl-job-${s.name}-${j.name}`).h(26).pl(30).pr(8).mx(4).gap(8).items_center().rounded(6).cursor_pointer()
-          .hover((st) => st.bg(t.hover)).on_click(() => openUrl(j.url))
+      const jobs = [...s.jobs].sort((a, b) => (b.status === "failed") - (a.status === "failed")).flatMap((j) => {
+        const logOpen = this.openLogs.has(j.id);
+        const jobRow = h_flex().id(`gl-job-${s.name}-${j.name}`).h(26).pl(30).pr(4).mx(4).gap(8).items_center().rounded(6).cursor_pointer()
+          .when(logOpen, (el) => el.bg(t.selected)).hover((st) => st.bg(t.hover))
+          .on_click((_e, cx) => this.toggleLog(j, cx))
           .child(statusIcon(t, j.status, 12))
           .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(j.status === "failed" ? t.ansi1 : t.muted).child(j.name))
           .child(div().text_size(11).text_color(t.dim).child(dur(j.duration)))
-          .child(icon("external", 11, t.dim)));
+          .child(iconButton(t, `gl-jobweb-${j.id ?? j.name}`, "external", (_e, cx) => { cx.stop_propagation(); openUrl(j.url); }, { size: 20, iconSize: 11 }));
+        return logOpen ? [jobRow, this.logBox(t, j)] : [jobRow];
+      });
       return [row, ...jobs];
     }).flat();
     return card

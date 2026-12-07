@@ -96,6 +96,13 @@ export function dur(sec) {
   return m < 60 ? `${m}m ${String(sec % 60).padStart(2, "0")}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
+// Text to the system clipboard (the herdr module has no clipboard call).
+export function copyText(text) {
+  const p = window()?.platform;
+  const cmd = p === "windows" ? "clip" : p === "linux" ? "(wl-copy || xclip -selection clipboard) 2>/dev/null" : "pbcopy";
+  return exec("sh", ["-c", `printf %s "$1" | ${cmd}`, "sh", text]);
+}
+
 export function openUrl(url) {
   const p = window()?.platform;
   if (p === "windows") exec("cmd", ["/c", "start", "", url]);

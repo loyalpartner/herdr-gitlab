@@ -31,6 +31,18 @@ export function parseRemote(url) {
   return m ? { host: m[1], path: m[2] } : null;
 }
 
+// Hosts glab is logged in to, per machine. A failed check is retried next time: the person may log in meanwhile.
+const authed = new Map();
+export function loggedIn(host, on = null) {
+  const key = `${on ?? ""}|${host}`;
+  if (!authed.has(key)) {
+    const check = exec("glab", ["auth", "status", "--hostname", host], { on, timeout: 5000 }).then((r) => r.code === 0, () => false);
+    authed.set(key, check);
+    check.then((ok) => { if (!ok) authed.delete(key); });
+  }
+  return authed.get(key);
+}
+
 export async function remoteOf(cwd, on) {
   const r = await exec("git", ["remote", "get-url", "origin"], { cwd, on, timeout: 5000 });
   if (r.code !== 0) return { url: null, remote: null };
@@ -133,8 +145,52 @@ export async function fetchProject({ host, path, ref, cwd, on }) {
       duration: pipe.duration, created: pipe.createdAt,
       stages: pipe.stages.nodes.map((s) => ({
         name: s.name, status: s.status.toLowerCase(),
-        jobs: s.jobs.nodes.map((j) => ({ name: j.name, status: j.status.toLowerCase(), url: origin + j.webPath, duration: j.duration })),
+        // Jobs that never started have no web path.
+        jobs: s.jobs.nodes.map((j) => ({ id: j.webPath?.match(/\/jobs\/(\d+)/)?.[1] ?? null, name: j.name, status: j.status.toLowerCase(), url: j.webPath ? origin + j.webPath : origin + pipe.path, duration: j.duration })),
       })),
     },
   };
 }
+
+const enc = (path) => encodeURIComponent(path);
+const TRACE_BYTES = 131072;
+
+const RUNNER_NOISE = /^(Cleaning up (project directory|file based variables)|Uploading artifacts|Saving cache|Runtime platform)/;
+
+// GitLab job logs: "<timestamp> <stream>[+] " prefixes, section markers, ANSI colours, \r redraws.
+export function cleanTrace(raw) {
+  const lines = [];
+  for (let line of raw.split("\n")) {
+    line = line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z [0-9a-f]{2}[OE]\+? ?/, "");
+    if (/section_(start|end):\d+:/.test(line)) continue;
+    const parts = line.split("\r");
+    line = parts[parts.length - 1] || parts.find((p) => p.trim()) || "";
+    line = line.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").trimEnd();
+    if (line.trim() && !RUNNER_NOISE.test(line)) lines.push(line);
+  }
+  return lines;
+}
+
+// The last lines of a job's log. Fetched through sh so a huge log never reaches the mod whole.
+export async function fetchTrace({ host, path, jobId, on, lines = 40 }) {
+  let r;
+  try {
+    r = await exec("sh", ["-c", 'glab api --hostname "$1" "$2" | tail -c "$3"', "sh",
+      host, `projects/${enc(path)}/jobs/${jobId}/trace`, String(TRACE_BYTES)], { on, timeout: 30000 });
+  } catch (e) {
+    throw new GlabError("missing", `无法运行 glab：${e?.message ?? e}`);
+  }
+  if (!r.stdout.trim()) throw new GlabError("api", r.stderr.trim() || "日志为空");
+  const all = cleanTrace(r.stdout);
+  // A cut at TRACE_BYTES can leave half a line at the top: drop it.
+  if (r.stdout.length >= TRACE_BYTES) all.shift();
+  return all.slice(-lines);
+}
+
+export async function retryJob({ host, path, jobId, on }) {
+  const r = await exec("glab", ["api", "--hostname", host, "-X", "POST", `projects/${enc(path)}/jobs/${jobId}/retry`], { on, timeout: 20000 });
+  if (r.code !== 0) throw new GlabError("api", r.stderr.trim() || `glab 退出码 ${r.code}`);
+}
+
+// Lines worth a second look in a failed log.
+export const ERROR_LINE = /\b(error|errors|fail|failed|failure|fatal|panic|exception|traceback)\b|失败|错误|✗|❌/i;
