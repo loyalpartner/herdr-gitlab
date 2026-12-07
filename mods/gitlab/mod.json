@@ -1,1 +1,7 @@
-{ "place": "none", "title": "GitLab" }
+{
+  "place": "none",
+  "title": "GitLab",
+  "link_handlers": [
+    { "kind": "url", "pattern": "^https?://[^/]+/.+/-/merge_requests/[0-9]+([/?#].*)?$" }
+  ]
+}

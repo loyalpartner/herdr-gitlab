@@ -38,15 +38,38 @@ export async function remoteOf(cwd, on) {
   return { url, remote: parseRemote(url) };
 }
 
+const MR_QUERY = `query($path: ID!, $iid: String!) {
+  project(fullPath: $path) {
+    fullPath webUrl
+    mergeRequest(iid: $iid) {
+      iid title state draft webUrl description createdAt updatedAt mergedAt
+      sourceBranch targetBranch userNotesCount detailedMergeStatus conflicts
+      author { username name }
+      labels { nodes { title color textColor } }
+      reviewers { nodes { username } }
+      approvedBy { nodes { username } }
+      diffStatsSummary { additions deletions fileCount }
+      headPipeline { iid status path duration stages { nodes { name status } } }
+    }
+  }
+}`;
+
+// https://host/group/sub/repo/-/merge_requests/123[/diffs][#note_1]
+export function parseMrUrl(url) {
+  const m = url.match(/^https?:\/\/([^/]+)\/(.+?)\/-\/merge_requests\/(\d+)(?:[/?#].*)?$/);
+  return m ? { host: m[1], path: m[2], iid: m[3], url } : null;
+}
+
 export class GlabError extends Error {
   constructor(kind, message) { super(message); this.kind = kind; }
 }
 
-export async function fetchProject({ host, path, ref, cwd, on }) {
+async function graphql(host, query, vars, { cwd, on } = {}) {
+  const args = ["api", "graphql", "--hostname", host, "-f", `query=${query}`];
+  for (const [k, v] of Object.entries(vars)) args.push("-f", `${k}=${v ?? ""}`);
   let r;
   try {
-    r = await exec("glab", ["api", "graphql", "--hostname", host,
-      "-f", `query=${QUERY}`, "-f", `path=${path}`, "-f", `ref=${ref ?? ""}`], { cwd, on, timeout: 20000 });
+    r = await exec("glab", args, { cwd: cwd ?? undefined, on, timeout: 20000 });
   } catch (e) {
     throw new GlabError("missing", `无法运行 glab：${e?.message ?? e}`);
   }
@@ -58,6 +81,36 @@ export async function fetchProject({ host, path, ref, cwd, on }) {
     if (/401|unauthori[sz]ed|not logged|no token|authenticat/i.test(text)) throw new GlabError("auth", text);
     throw new GlabError("api", text || `glab 退出码 ${r.code}`);
   }
+  return body.data;
+}
+
+export async function fetchMr({ host, path, iid }) {
+  const data = await graphql(host, MR_QUERY, { path, iid });
+  const p = data.project, m = p?.mergeRequest;
+  if (!m) throw new GlabError("notfound", `!${iid} 不存在或无权限`);
+  const origin = p.webUrl.slice(0, p.webUrl.length - p.fullPath.length - 1);
+  const pipe = m.headPipeline;
+  return {
+    project: p.fullPath, projectUrl: p.webUrl,
+    iid: m.iid, title: m.title, state: m.state, draft: m.draft, url: m.webUrl,
+    // Uploads and other links in GitLab Markdown are relative to the project.
+    description: (m.description ?? "").replace(/\]\(\/(?!\/)/g, `](${p.webUrl}/`),
+    created: m.createdAt, updated: m.updatedAt, merged: m.mergedAt,
+    source: m.sourceBranch, target: m.targetBranch, notes: m.userNotesCount,
+    mergeStatus: m.detailedMergeStatus, conflicts: m.conflicts,
+    author: m.author?.username ?? "", authorName: m.author?.name ?? "",
+    labels: m.labels.nodes, reviewers: m.reviewers.nodes.map((u) => u.username),
+    approvedBy: m.approvedBy.nodes.map((u) => u.username), diff: m.diffStatsSummary,
+    pipeline: pipe && {
+      iid: pipe.iid, status: pipe.status.toLowerCase(), url: origin + pipe.path, duration: pipe.duration,
+      stages: pipe.stages.nodes.map((s) => ({ name: s.name, status: s.status.toLowerCase() })),
+    },
+  };
+}
+
+export async function fetchProject({ host, path, ref, cwd, on }) {
+  const data = await graphql(host, QUERY, { path, ref }, { cwd, on });
+  const body = { data };
   const p = body.data.project;
   if (!p) throw new GlabError("notfound", `项目 ${path} 不存在或无权限`);
   const origin = p.webUrl.slice(0, p.webUrl.length - p.fullPath.length - 1);
