@@ -217,7 +217,6 @@ export class Panel {
         .child(icon("alert", 12, t.ansi1)).child(div().flex_1().min_w(0).child(tr.error.message.slice(0, 160))));
     }
     const lines = tr.lines, height = Math.min(240, lines.length * 17 + 12);
-    if (tr.toBottom && lines.length) { tr.scroll.scroll_to_item(lines.length - 1); tr.toBottom = false; }
     const canRetry = ["failed", "canceled", "success"].includes(j.status);
     return box
       .child(h_flex().h(30).pl(10).pr(4).gap(2).items_center().border_b(1).border_color(t.border)
@@ -226,11 +225,19 @@ export class Panel {
         .child(this.smallButton(t, `gl-copy-${j.id}`, "copy", "复制", (_e, cx) => this.copyLog(j, lines, cx)))
         .when(canRetry, (el) => el.child(this.smallButton(t, `gl-retry-${j.id}`, "retry", "重试", (_e, cx) => this.retry(j, cx)))))
       .child(div().h(height).relative()
+        // One row per line, cut with an ellipsis: wrapped rows draw over the next one. 复制 gives the whole text.
+        // Open at the end, where the failure is: scroll once the list has its real size.
         .child(v_flex().id(`gl-log-${j.id}`).absolute().inset_0().overflow_y_scroll().track_scroll(tr.scroll).py(6)
+          .on_size_change((_size, cx) => {
+            if (!tr.toBottom || !lines.length) return;
+            tr.toBottom = false;
+            tr.scroll.scroll_to_item(lines.length - 1);
+            cx.notify();
+          })
           .font_family("JetBrains Mono").text_size(10.5)
           .children(lines.map((l, i) => {
             const bad = ERROR_LINE.test(l);
-            return div().id(`gl-l-${j.id}-${i}`).px(10).min_h(17)
+            return div().id(`gl-l-${j.id}-${i}`).h(17).flex_none().px(10).whitespace_nowrap().overflow_hidden().text_ellipsis()
               .when(bad, (el) => el.bg(tint(t.ansi1, 0.1)).text_color(t.ansi1))
               .when(!bad, (el) => el.text_color(t.muted))
               .child(l);
