@@ -3,7 +3,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { spaces, panes, focused, theme, window, checking } from "herdr";
 import { remoteOf, fetchProject } from "./gitlab.js";
-import { ACTIVE, SPINNER, ago, dur, openUrl, statusIcon, STATUS_TEXT } from "./ui.js";
+import { ACTIVE, SPINNER, ago, dur, openUrl, icon, tint, statusIcon, statusPill, stageBar, iconButton, segmented } from "./ui.js";
 
 const IDLE_MS = 60000, RUNNING_MS = 15000, TICK_MS = 5000;
 
@@ -83,6 +83,8 @@ export class Panel {
     const d = this.data;
     if (!d) return { list: [], counts: { mine: 0, review: 0, all: 0 } };
     const mine = d.mrs.filter((m) => m.author === d.me), review = d.mrs.filter((m) => m.reviewers.includes(d.me));
+    // Until the person picks a filter, show the first one that has something.
+    if (!this.picked) this.filter = mine.length ? "mine" : review.length ? "review" : "all";
     const list = { mine, review, all: d.mrs }[this.filter];
     const branch = this.ctx?.branch;
     // The current branch's merge request leads.
@@ -91,119 +93,131 @@ export class Panel {
   }
 
   header(t) {
-    const d = this.data, title = d?.path ?? this.ctx?.remote?.path ?? "GitLab";
-    const iconBtn = (id, child, action) => div().id(id).size(24).flex_none().flex().items_center().justify_center().rounded(6)
-      .text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(action).child(child);
-    const sub = [this.ctx?.branch, this.fetchedAt && this.ctx?.remote ? `${ago(new Date(this.fetchedAt).toISOString())}更新` : null].filter(Boolean).join(" · ");
-    return v_flex().flex_none().px(14).py(8).gap(2).border_b(1).border_color(t.border)
-      .child(h_flex().gap(8).items_center()
-        .child(svg("mods/gitlab/gitlab.svg").size(15).flex_none().text_color(t.blocked))
-        .child(div().flex_1().min_w(0).truncate().font_semibold().child(title))
-        .when(this.loading, (el) => el.child(svg(SPINNER).size(12).flex_none().text_color(t.dim).spin(900)))
-        .when(Boolean(this.ctx?.remote), (el) => el.child(iconBtn("gl-refresh", "⟳", (_e, cx) => this.load(cx))))
-        .when(Boolean(d), (el) => el.child(iconBtn("gl-open", "↗", () => openUrl(d.webUrl)))))
-      .when(Boolean(sub), (el) => el.child(div().pl(23).text_size(11).text_color(t.dim).truncate().child(sub)));
+    const d = this.data, path = d?.path ?? this.ctx?.remote?.path ?? null;
+    const cut = path ? path.lastIndexOf("/") + 1 : 0;
+    const branch = this.ctx?.remote ? this.ctx.branch : null;
+    return h_flex().flex_none().h(54).px(14).gap(10).items_center().border_b(1).border_color(t.border)
+      .child(svg("mods/gitlab/gitlab.svg").size(18).flex_none().text_color("#e24329"))
+      .child(v_flex().flex_1().min_w(0).gap(1)
+        .child(h_flex().min_w(0).text_size(13)
+          .when(!path, (el) => el.child(div().font_semibold().child("GitLab")))
+          .when(Boolean(path), (el) => el
+            .child(div().flex_none().max_w(160).truncate().text_color(t.dim).child(path.slice(0, cut)))
+            .child(div().min_w(0).truncate().font_semibold().child(path.slice(cut)))))
+        .when(Boolean(branch), (el) => el.child(h_flex().gap(4).items_center().text_size(11.5).text_color(t.muted)
+          .child(icon("branch", 11, t.dim)).child(div().min_w(0).truncate().child(branch)))))
+      .when(this.loading, (el) => el.child(svg(SPINNER).size(13).flex_none().text_color(t.dim).spin(900)))
+      .when(Boolean(this.ctx?.remote) && !this.loading, (el) => el.child(iconButton(t, "gl-refresh", "refresh", (_e, cx) => this.load(cx))))
+      .when(Boolean(d), (el) => el.child(iconButton(t, "gl-open", "external", () => openUrl(d.webUrl))));
   }
 
   section(t, label, right) {
-    return h_flex().px(14).pt(12).pb(6).gap(6).items_center()
-      .child(div().text_size(11).font_semibold().text_color(t.muted).child(label))
+    return h_flex().flex_none().h(40).px(14).gap(8).items_center()
+      .child(div().text_size(11.5).font_semibold().text_color(t.muted).child(label))
       .child(div().flex_1()).when(Boolean(right), (el) => el.child(right));
   }
 
   pipeline(t) {
     const p = this.data.pipeline;
-    const card = v_flex().mx(10).p(10).gap(8).rounded(8).border_1().border_color(t.border).bg(t.surface);
-    if (!p) return card.child(div().text_size(12).text_color(t.dim).child(this.ctx.branch ? `分支 ${this.ctx.branch} 还没有 pipeline` : "没有分支信息"));
-    const failedFirst = (jobs) => [...jobs].sort((a, b) => (b.status === "failed") - (a.status === "failed"));
-    return card
-      .child(h_flex().id("gl-pipe").gap(6).items_center().cursor_pointer().on_click(() => openUrl(p.url))
-        .child(statusIcon(t, p.status, 13))
-        .child(div().text_size(12).font_semibold().child(STATUS_TEXT[p.status] ?? p.status))
-        .child(div().text_size(11).text_color(t.dim).child(`#${p.iid}`))
-        .child(div().flex_1())
-        .child(div().text_size(11).text_color(t.dim).child([dur(p.duration), ago(p.created)].filter(Boolean).join(" · "))))
-      .child(h_flex().flex_wrap().gap(4).children(p.stages.map((s) => {
-        const open = this.expanded.has(s.name);
-        return h_flex().id(`gl-stage-${s.name}`).h(22).px(6).gap(4).items_center().rounded(5).cursor_pointer()
-          .bg(open ? t.selected : t.raised).hover((st) => st.bg(t.hover))
-          .on_click((_e, cx) => { open ? this.expanded.delete(s.name) : this.expanded.add(s.name); cx.notify(); })
-          .child(statusIcon(t, s.status, 11)).child(div().text_size(11).child(s.name));
-      })))
-      .children(p.stages.filter((s) => this.expanded.has(s.name)).flatMap((s) => failedFirst(s.jobs).map((j) =>
-        h_flex().id(`gl-job-${s.name}-${j.name}`).h(22).px(4).gap(6).items_center().rounded(5).cursor_pointer()
+    const card = v_flex().mx(12).rounded(10).border_1().border_color(t.border);
+    if (!p) {
+      return card.p(14).child(h_flex().gap(8).items_center().text_size(12).text_color(t.dim)
+        .child(icon("pending", 14, t.dim)).child(this.ctx.branch ? "这个分支还没有 pipeline" : "没有分支信息"));
+    }
+    const head = h_flex().id("gl-pipe").px(12).pt(12).pb(10).gap(8).items_center().cursor_pointer()
+      .on_click(() => openUrl(p.url))
+      .child(statusPill(t, p.status))
+      .child(div().text_size(11.5).text_color(t.dim).child(`#${p.iid}`))
+      .child(div().flex_1())
+      .child(div().text_size(11.5).text_color(t.dim).child([dur(p.duration), ago(p.created)].filter(Boolean).join(" · ")));
+    const stages = p.stages.map((s) => {
+      const open = this.expanded.has(s.name);
+      const done = s.jobs.filter((j) => j.status === "success").length;
+      const row = h_flex().id(`gl-stage-${s.name}`).h(30).px(8).mx(4).gap(8).items_center().rounded(7).cursor_pointer()
+        .hover((st) => st.bg(t.hover))
+        .on_click((_e, cx) => { open ? this.expanded.delete(s.name) : this.expanded.add(s.name); cx.notify(); })
+        .child(statusIcon(t, s.status, 14))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(s.name))
+        .child(div().text_size(11).text_color(t.dim).child(`${done}/${s.jobs.length}`))
+        .child(icon(open ? "chevron-down" : "chevron-right", 13, t.dim));
+      if (!open) return [row];
+      const jobs = [...s.jobs].sort((a, b) => (b.status === "failed") - (a.status === "failed")).map((j) =>
+        h_flex().id(`gl-job-${s.name}-${j.name}`).h(26).pl(30).pr(8).mx(4).gap(8).items_center().rounded(6).cursor_pointer()
           .hover((st) => st.bg(t.hover)).on_click(() => openUrl(j.url))
-          .child(statusIcon(t, j.status, 11))
-          .child(div().flex_1().min_w(0).truncate().text_size(11.5).child(j.name))
+          .child(statusIcon(t, j.status, 12))
+          .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(j.status === "failed" ? t.ansi1 : t.muted).child(j.name))
           .child(div().text_size(11).text_color(t.dim).child(dur(j.duration)))
-          .child(div().text_size(11).text_color(t.dim).child("↗")))));
+          .child(icon("external", 11, t.dim)));
+      return [row, ...jobs];
+    }).flat();
+    return card
+      .child(head)
+      .child(div().px(12).pb(8).child(stageBar(t, p.stages)))
+      .child(v_flex().pb(4).children(stages));
+  }
+
+  mrRow(t, m) {
+    const current = m.source === this.ctx.branch, me = this.data.me;
+    const kind = m.draft ? "mr-draft" : "mr-open";
+    const meta = [`!${m.iid}`, m.source, m.author !== me ? m.author : null, ago(m.updated)].filter(Boolean);
+    return h_flex().id(`gl-mr-${m.iid}`).mx(6).pl(10).pr(10).py(9).gap(10).items_start().rounded(8).cursor_pointer()
+      .when(current, (el) => el.bg(tint(t.accent, 0.08)).border_l(2).border_color(t.accent))
+      .hover((s) => s.bg(t.hover))
+      .on_click(() => openUrl(m.url))
+      .child(div().pt(1).child(icon(kind, 15, m.draft ? t.dim : t.ansi2)))
+      .child(v_flex().flex_1().min_w(0).gap(3)
+        .child(h_flex().gap(8).items_center()
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_medium().text_color(m.draft ? t.muted : t.foreground).child(m.title))
+          .when(Boolean(m.pipeline), (el) => el.child(statusIcon(t, m.pipeline, 13))))
+        .child(h_flex().gap(6).items_center().text_size(11).text_color(t.dim)
+          .child(div().flex_1().min_w(0).truncate().child(meta.join(" · ")))
+          .when(m.notes > 0, (el) => el.child(h_flex().flex_none().gap(3).items_center().child(icon("comment", 11, t.dim)).child(String(m.notes))))
+          .when(m.approvals > 0, (el) => el.child(h_flex().flex_none().gap(3).items_center().text_color(t.ansi2).child(icon("approved", 11, t.ansi2)).child(String(m.approvals))))));
   }
 
   mrList(t) {
     const { list, counts } = this.mrs();
-    const tab = (id, label) => {
-      const on = this.filter === id;
-      return div().id(`gl-f-${id}`).h(20).px(7).flex().items_center().rounded(5).text_size(11).cursor_pointer()
-        .bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted).hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => { this.filter = id; cx.notify(); }).child(`${label} ${counts[id]}`);
-    };
-    const tabs = h_flex().gap(2).child(tab("mine", "我的")).child(tab("review", "待我审")).child(tab("all", "全部"));
-    const me = this.data.me, branch = this.ctx.branch;
-    const rows = list.map((m) => {
-      const current = m.source === branch;
-      const meta = [
-        m.pipeline && (STATUS_TEXT[m.pipeline] ?? m.pipeline),
-        `评论 ${m.notes}`,
-        `批准 ${m.approvals}`,
-        m.draft ? "Draft" : null,
-        ago(m.updated),
-      ].filter(Boolean).join(" · ");
-      return v_flex().id(`gl-mr-${m.iid}`).px(10).py(7).gap(2).rounded(7).cursor_pointer()
-        .when(current, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
-        .on_click(() => openUrl(m.url))
-        .child(h_flex().gap(6).items_center()
-          .child(div().text_size(11).text_color(t.dim).flex_none().child(`!${m.iid}`))
-          .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(m.draft ? t.muted : t.foreground).child(m.title)))
-        .child(h_flex().gap(4).items_center().text_size(11).text_color(t.dim)
-          .child(div().min_w(0).truncate().child(`${m.source} → ${m.target}`))
-          .when(m.author !== me, (el) => el.child(div().flex_none().child(`· ${m.author}`))))
-        .child(h_flex().gap(5).items_center().text_size(11).text_color(t.dim)
-          .when(Boolean(m.pipeline), (el) => el.child(statusIcon(t, m.pipeline, 10)))
-          .child(div().min_w(0).truncate().child(meta)));
-    });
-    return v_flex()
-      .child(this.section(t, "合并请求", tabs))
-      .child(v_flex().px(4).gap(1).children(rows)
-        .when(!rows.length, (el) => el.child(div().px(10).py(6).text_size(12).text_color(t.dim).child("没有打开的合并请求"))));
+    const filter = segmented(t, "gl-f", [
+      { id: "mine", label: "我的", count: counts.mine },
+      { id: "review", label: "待我审", count: counts.review },
+      { id: "all", label: "全部", count: counts.all },
+    ], this.filter, (id, cx) => { this.filter = id; this.picked = true; cx.notify(); });
+    const empty = { mine: "你没有打开的合并请求", review: "没有等你审阅的合并请求", all: "没有打开的合并请求" }[this.filter];
+    return v_flex().pt(6)
+      .child(this.section(t, "合并请求", filter))
+      .child(v_flex().gap(2).children(list.map((m) => this.mrRow(t, m)))
+        .when(!list.length, (el) => el.child(h_flex().mx(12).h(44).gap(8).items_center().justify_center().rounded(10)
+          .border_1().border_dashed().border_color(t.border).text_size(12).text_color(t.dim)
+          .child(icon("mr-open", 13, t.dim)).child(empty))));
   }
 
-  notice(t, lines) {
-    return v_flex().p(14).gap(6).text_size(12).text_color(t.muted).children(lines.filter(Boolean).map((l) =>
-      typeof l === "string" ? div().child(l) : l));
+  // A centred message for states without data.
+  notice(t, iconName, title, detail, hint) {
+    return v_flex().px(24).pt(56).gap(8).items_center()
+      .child(div().size(44).rounded(12).bg(t.raised).flex().items_center().justify_center()
+        .child(iconName === "spinner" ? svg(SPINNER).size(20).text_color(t.dim).spin(900) : icon(iconName, 20, t.dim)))
+      .child(div().pt(4).text_size(13).font_medium().child(title))
+      .when(Boolean(detail), (el) => el.child(div().text_size(12).text_color(t.dim).child(detail)))
+      .when(Boolean(hint), (el) => el.child(div().mt(4).px(10).py(5).rounded(6).bg(t.raised).text_size(11.5)
+        .font_family("JetBrains Mono").text_color(t.muted).child(hint)));
   }
 
   body(t) {
     const ctx = this.ctx, e = this.error;
-    if (!ctx?.cwd) return this.notice(t, ["当前没有聚焦的终端目录"]);
-    if (ctx.remote === undefined) return this.notice(t, ["读取 git remote…"]);
-    if (!ctx.remote) return this.notice(t, [
-      "当前目录不是 GitLab 仓库",
-      div().text_color(t.dim).truncate().child(ctx.cwd),
-      div().text_color(t.dim).truncate().child(`remote: ${ctx.url ?? "(无 origin)"}`),
-    ]);
+    if (!ctx?.cwd) return this.notice(t, "folder-off", "没有聚焦的终端", "点一个终端，面板会显示它所在仓库");
+    if (ctx.remote === undefined) return this.notice(t, "spinner", "读取仓库…");
+    if (!ctx.remote) return this.notice(t, "folder-off", "不是 GitLab 仓库", ctx.url ? `origin: ${ctx.url}` : ctx.cwd);
     if (e && !this.data) {
-      if (e.kind === "auth") return this.notice(t, [
-        "glab 未登录或 token 失效", div().text_color(t.dim).child(ctx.remote.host),
-        div().text_color(t.dim).child("在终端运行：glab auth login --hostname " + ctx.remote.host),
-      ]);
-      if (e.kind === "notfound") return this.notice(t, [e.message, div().text_color(t.dim).child(ctx.url)]);
-      return this.notice(t, ["加载失败", div().text_color(t.ansi1).child(e.message.slice(0, 400))]);
+      if (e.kind === "auth") return this.notice(t, "lock", "glab 未登录", ctx.remote.host, `glab auth login --hostname ${ctx.remote.host}`);
+      if (e.kind === "missing") return this.notice(t, "alert", "找不到 glab", "需要安装 GitLab CLI", "brew install glab");
+      if (e.kind === "notfound") return this.notice(t, "alert", "项目不存在或无权限", ctx.remote.path);
+      return this.notice(t, "alert", "加载失败", e.message.slice(0, 200));
     }
-    if (!this.data) return this.notice(t, [h_flex().gap(6).items_center()
-      .child(svg(SPINNER).size(12).text_color(t.dim).spin(900)).child("加载中…")]);
-    return v_flex().pb(12)
-      .when(Boolean(e), (el) => el.child(div().mx(10).mt(8).px(8).py(4).rounded(6).bg(t.raised).text_size(11).text_color(t.ansi1)
-        .truncate().child(`刷新失败：${e.message}`)))
+    if (!this.data) return this.notice(t, "spinner", "加载中…");
+    return v_flex().pb(16)
+      .when(Boolean(e), (el) => el.child(h_flex().mx(12).mt(12).px(10).py(7).gap(8).items_center().rounded(8)
+        .bg(tint(t.ansi1, 0.1)).text_size(11.5).text_color(t.ansi1)
+        .child(icon("alert", 13, t.ansi1)).child(div().flex_1().min_w(0).truncate().child(`刷新失败：${e.message}`))))
       .child(this.section(t, "当前分支 Pipeline"))
       .child(this.pipeline(t))
       .child(this.mrList(t));
