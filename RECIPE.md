@@ -32,6 +32,7 @@ A GitLab panel in the right-hand panel, next to Files and Changes. It follows th
 - When the newest pipeline has failed, the failed stages open and the first failed job's log opens, once per pipeline.
 - The filter starts on the first non-empty of 我的 / 待我审 / 全部 until the person picks one. Clicking an MR opens it in the browser.
 - Only hosts `glab auth status --hostname <host>` accepts are treated as GitLab; a GitHub remote shows 「不是 GitLab 仓库」 immediately.
+- A pipeline the panel has seen running is followed until it ends, even after the panel moves to another repo or Herdr restarts (kept in `localStorage`, at most 20, dropped after 6 hours): every 15s, also while the window is hidden. When it ends a toast says `<repo> · Pipeline 成功/失败/已取消` with `branch · #iid · duration` (level success / error / warning), and the done or blocked sound plays when Herdr isn't the active window. Clicking the toast opens the pipeline. A pipeline that ended before it was ever seen running is not reported.
 - Remote spaces (`hc machine`) run `git` and `glab` on that machine.
 - Cmd-click (Ctrl elsewhere) on `https://<host>/<path>/-/merge_requests/<n>` opens the dialog when glab is logged in to the host, and otherwise passes the link on to the browser. 在新 tab 检出 opens a tab in the clicked terminal's folder running `glab mr checkout <n>` and closes the dialog.
 
@@ -40,6 +41,7 @@ A GitLab panel in the right-hand panel, next to Files and Changes. It follows th
 - One mod `gitlab`, `mod.json`: `"place": "none"`, title GitLab, a `link_handlers` entry `{ "kind": "url", "pattern": "^https?://[^/]+/.+/-/merge_requests/[0-9]+([/?#].*)?$" }`.
 - `main.js`: a `View` that builds `MrPreview` when `props().mr` is set, otherwise `Panel`. `link.js` exports `handleLink` and opens `openOverlay({ mod: "gitlab", kind: "dialog", width: 720, height: 0.8, props: { mr, source } })`.
 - `gitlab.js`: `exec("git", ["remote","get-url","origin"])`; one `glab api graphql --hostname` query per refresh (currentUser; project mergeRequests opened first 50 by UPDATED_DESC with reviewers, approvedBy, headPipeline; pipelines(ref, first 1) with stages and jobs); one MR query for the dialog; job logs via `sh -c 'glab api … /jobs/<id>/trace | tail -c 131072'`; retry via `glab api -X POST …/jobs/<id>/retry`.
+- `watch.js`: the follower; a lighter `pipelines(ref, first: 1){iid status path duration}` query per followed branch; `notify({ title, body, level, action: { name: "gitlab.open-<id>" } })` and the panel reads `nextCommand()` to open the URL kept under that id; `playSound`, `settings().sounds`.
 - `herdr`: `focused`, `panes`, `spaces`, `theme`, `props`, `exec`, `openOverlay`, `closeOverlay`, `run("tab.new")`, `window().platform`, `localStorage`, `checking`. `gpui-base`: `ScrollHandle`, `Scrollbar`, `TextView.markdown`.
 - Programs: `git`, `glab`, `sh`, `tail`, `pbcopy` / `wl-copy` / `xclip` / `clip`, `open` / `xdg-open`.
 - Art: `gitlab.svg` and lucide-style 2px-stroke icons in `icons/`; the running spinner is the shipped `mods/workspace-chrome/spinner.svg`.
@@ -55,6 +57,7 @@ A GitLab panel in the right-hand panel, next to Files and Changes. It follows th
 - Jobs that never started have no `webPath`; fall back to the pipeline URL.
 - Log lines must not wrap (a wrapped row draws over the next); scroll to the last line after the list has a size (`on_size_change`), not on first render.
 - CE GraphQL has no `approvalsRequired`, and pipelines have `path`, not `webUrl`. Needs GitLab 18.x.
+- A toast's action is one command name with no URL: key the URL in `localStorage` and route `gitlab.open-<id>` through `nextCommand()`.
 - Shipped layouts and mods are read-only: clone them; the clones don't follow Herdr upgrades.
 
 ## Done when
@@ -64,5 +67,6 @@ A GitLab panel in the right-hand panel, next to Files and Changes. It follows th
 - Clicking a job shows its last log lines, ending at the error lines in red; 复制 puts them on the clipboard.
 - A failed pipeline opens with its failed job's log already showing.
 - Cmd-clicking a merge request link opens the dialog with the right title, branches and pipeline; a link on a host glab doesn't know opens the browser.
+- With a pipeline running, switch to another repo: when it ends a toast names it, and clicking opens the pipeline.
 - Light and dark themes both read well.
 - `herdr-app check` passes.

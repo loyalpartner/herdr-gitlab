@@ -1,8 +1,9 @@
 // The side panel: the focused terminal's project, its branch pipeline and open merge requests.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, focused, theme, window, checking } from "herdr";
+import { spaces, panes, focused, theme, window, checking, nextCommand } from "herdr";
 import { remoteOf, loggedIn, fetchProject, fetchTrace, retryJob, ERROR_LINE } from "./gitlab.js";
+import { Watcher } from "./watch.js";
 import { ACTIVE, SPINNER, ago, dur, openUrl, copyText, icon, tint, statusIcon, statusPill, stageBar, iconButton, segmented } from "./ui.js";
 
 const IDLE_MS = 60000, RUNNING_MS = 15000, TICK_MS = 5000, FRESH_MS = 30000, CACHE_MAX = 30;
@@ -31,17 +32,28 @@ export class Panel {
     this.remotes = new Map();   // [on, cwd] -> { url, remote }
     this.cache = new Map();     // [on, host, path, branch] -> { data, at }, oldest first
     try { this.cache = new Map(JSON.parse(localStorage.getItem("cache") ?? "[]")); } catch { /* start empty */ }
+    this.watcher = new Watcher();
     if (checking()) return;
     cx.timer.every(TICK_MS, (cx) => this.tick(cx));
+    // A click on a pipeline notice arrives as "gitlab.open-<id>".
+    cx.spawn(async () => {
+      for (;;) {
+        const url = this.watcher.urlOf(await nextCommand());
+        if (url) openUrl(url);
+      }
+    });
   }
 
   tick(cx) {
-    if (!this.ctx?.remote || this.loading || window()?.visible === false) return;
+    // Followed pipelines are checked even while the window is hidden: that is when a notice matters.
+    const visible = window()?.visible !== false;
+    const own = visible && this.ctx?.remote ? this.cacheKey() : null;
+    cx.spawn(async () => { await this.watcher.poll(own); });
+    if (!this.ctx?.remote || this.loading || !visible) return;
     const running = this.data?.pipeline && ACTIVE.has(this.data.pipeline.status);
     if (Date.now() - this.fetchedAt >= (running ? RUNNING_MS : IDLE_MS)) this.load(cx);
   }
 
-  // The focused folder changed: find its remote, then load, all in one task.
   // The focused folder changed. Show what is cached for it at once, then refresh in the background.
   retarget(loc, cx) {
     const key = JSON.stringify([loc.on, loc.cwd, loc.branch]);
@@ -112,6 +124,7 @@ export class Panel {
       if (seq !== this.seq) return;
       this.data = data; this.error = null;
       this.remember(ctx, data);
+      if (data.pipeline) this.watcher.seen({ on: ctx.on, ...ctx.remote, branch: ctx.branch }, data.pipeline);
       this.autoExpand(cx);
     } catch (e) {
       if (seq !== this.seq) return;

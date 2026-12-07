@@ -152,6 +152,19 @@ export async function fetchProject({ host, path, ref, cwd, on }) {
   };
 }
 
+const PIPE_QUERY = `query($path: ID!, $ref: String!) {
+  project(fullPath: $path) { fullPath webUrl pipelines(ref: $ref, first: 1) { nodes { iid status path duration } } }
+}`;
+
+// Just the newest pipeline of a branch, for following it in the background.
+export async function fetchPipeline({ host, path, ref, on }) {
+  const p = (await graphql(host, PIPE_QUERY, { path, ref }, { on })).project;
+  const n = p?.pipelines.nodes[0];
+  if (!n) return null;
+  const origin = p.webUrl.slice(0, p.webUrl.length - p.fullPath.length - 1);
+  return { iid: n.iid, status: n.status.toLowerCase(), url: origin + n.path, duration: n.duration };
+}
+
 const enc = (path) => encodeURIComponent(path);
 const TRACE_BYTES = 131072;
 

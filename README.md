@@ -8,6 +8,7 @@
   pipeline 失败时自动展开失败 job 的日志
 - **合并请求**：「我的 / 待我审 / 全部」过滤，当前分支的 MR 置顶高亮；点击用浏览器打开
 - 跟随焦点：切换 space、pane 或 `cd` 后自动换项目，看过的仓库先显示缓存再后台刷新；60 秒刷新一次，有运行中 pipeline 时 15 秒
+- **完成通知**：面板里见过正在跑的 pipeline，切走后仍在后台每 15 秒跟踪，结束时弹 Herdr 通知（窗口不在前台时响提示音），点通知打开 pipeline 页；Herdr 重启后继续跟踪，6 小时后放弃
 - 远程 space（`hc machine`）在那台机器上执行 `git` / `glab`
 - **MR 链接预览**：终端里 Cmd+点击（Linux/Windows 为 Ctrl+点击）GitLab MR 链接，弹窗显示状态、分支、diff 统计、pipeline、审阅与描述；
   点击来源就在该仓库时可「在新 tab 检出」（`glab mr checkout`）。glab 未登录的 host 照常交给浏览器
@@ -44,6 +45,7 @@
 | `mods/gitlab/panel.js` | 右侧面板 |
 | `mods/gitlab/mr.js` | MR 预览弹窗 |
 | `mods/gitlab/link.js` | 终端链接处理（`handleLink`） |
+| `mods/gitlab/watch.js` | 跟踪运行中的 pipeline，结束时发通知 |
 | `mods/gitlab/ui.js` | 状态图标、时间格式、打开 URL |
 | `mods/gitlab/mod.json` | mod 声明与链接规则 |
 
