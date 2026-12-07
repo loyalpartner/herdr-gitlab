@@ -1,0 +1,87 @@
+// GitLab data through glab: remote parsing and a single GraphQL query per refresh.
+import { exec } from "herdr";
+
+const QUERY = `query($path: ID!, $ref: String!) {
+  currentUser { username }
+  project(fullPath: $path) {
+    fullPath webUrl
+    mergeRequests(state: opened, first: 50, sort: UPDATED_DESC) {
+      nodes {
+        iid title webUrl draft sourceBranch targetBranch updatedAt userNotesCount
+        author { username }
+        reviewers { nodes { username } }
+        approvedBy { nodes { username } }
+        headPipeline { status }
+      }
+    }
+    pipelines(ref: $ref, first: 1) {
+      nodes {
+        iid status path duration createdAt
+        stages { nodes { name status jobs { nodes { name status webPath duration } } } }
+      }
+    }
+  }
+}`;
+
+// ssh://git@host:1022/group/repo.git, git@host:group/repo.git, https://host/group/repo(.git)
+export function parseRemote(url) {
+  const u = url.trim();
+  let m = u.match(/^[a-z+]+:\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+?)(?:\.git)?\/?$/i);
+  if (!m) m = u.match(/^(?:[^@]+@)?([^:/]+):(.+?)(?:\.git)?\/?$/);
+  return m ? { host: m[1], path: m[2] } : null;
+}
+
+export async function remoteOf(cwd, on) {
+  const r = await exec("git", ["remote", "get-url", "origin"], { cwd, on, timeout: 5000 });
+  if (r.code !== 0) return { url: null, remote: null };
+  const url = r.stdout.trim();
+  return { url, remote: parseRemote(url) };
+}
+
+export class GlabError extends Error {
+  constructor(kind, message) { super(message); this.kind = kind; }
+}
+
+export async function fetchProject({ host, path, ref, cwd, on }) {
+  let r;
+  try {
+    r = await exec("glab", ["api", "graphql", "--hostname", host,
+      "-f", `query=${QUERY}`, "-f", `path=${path}`, "-f", `ref=${ref ?? ""}`], { cwd, on, timeout: 20000 });
+  } catch (e) {
+    throw new GlabError("missing", `无法运行 glab：${e?.message ?? e}`);
+  }
+  const out = r.stdout.trim(), err = r.stderr.trim();
+  let body = null;
+  try { body = out ? JSON.parse(out) : null; } catch { /* not JSON */ }
+  if (r.code !== 0 || !body?.data) {
+    const text = err || body?.errors?.map((e) => e.message).join("; ") || out;
+    if (/401|unauthori[sz]ed|not logged|no token|authenticat/i.test(text)) throw new GlabError("auth", text);
+    throw new GlabError("api", text || `glab 退出码 ${r.code}`);
+  }
+  const p = body.data.project;
+  if (!p) throw new GlabError("notfound", `项目 ${path} 不存在或无权限`);
+  const origin = p.webUrl.slice(0, p.webUrl.length - p.fullPath.length - 1);
+  const pipe = p.pipelines.nodes[0] ?? null;
+  return {
+    me: body.data.currentUser?.username ?? null,
+    path: p.fullPath,
+    webUrl: p.webUrl,
+    origin,
+    mrs: p.mergeRequests.nodes.map((m) => ({
+      iid: m.iid, title: m.title, url: m.webUrl, draft: m.draft,
+      source: m.sourceBranch, target: m.targetBranch, updated: m.updatedAt,
+      notes: m.userNotesCount, author: m.author?.username ?? "",
+      reviewers: m.reviewers.nodes.map((u) => u.username),
+      approvals: m.approvedBy.nodes.length,
+      pipeline: m.headPipeline?.status?.toLowerCase() ?? null,
+    })),
+    pipeline: pipe && {
+      iid: pipe.iid, status: pipe.status.toLowerCase(), url: origin + pipe.path,
+      duration: pipe.duration, created: pipe.createdAt,
+      stages: pipe.stages.nodes.map((s) => ({
+        name: s.name, status: s.status.toLowerCase(),
+        jobs: s.jobs.nodes.map((j) => ({ name: j.name, status: j.status.toLowerCase(), url: origin + j.webPath, duration: j.duration })),
+      })),
+    },
+  };
+}

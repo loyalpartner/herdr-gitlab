@@ -1,0 +1,4 @@
+# Herdr 每次启动写入 mod 目录的类型文件
+gpui-kit.d.ts
+jsconfig.json
+.DS_Store
