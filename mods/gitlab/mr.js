@@ -5,6 +5,8 @@ import { props, theme, run, closeOverlay, checking } from "herdr";
 import { fetchMr, remoteOf } from "./gitlab.js";
 import { SPINNER, ago, dur, openUrl, icon, tint, statusPill, stageBar, iconButton, avatar } from "./ui.js";
 
+const LABELS_SHOWN = 5;
+
 const MERGE_STATUS = {
   MERGEABLE: "可合并", CI_STILL_RUNNING: "CI 运行中", CI_MUST_PASS: "CI 须通过", NOT_APPROVED: "待批准",
   DISCUSSIONS_NOT_RESOLVED: "讨论未解决", CONFLICT: "有冲突", NEED_REBASE: "需要 rebase", DRAFT_STATUS: "草稿",
@@ -66,8 +68,9 @@ export class MrPreview {
 
   // One "label: value" row of the info grid.
   row(t, label, value) {
-    return h_flex().min_h(28).gap(12).items_center()
-      .child(div().w(64).flex_none().text_size(12).text_color(t.dim).child(label))
+    // Labels sit on the first line when a value wraps.
+    return h_flex().min_h(28).py(3).gap(12).items_start()
+      .child(div().w(64).flex_none().pt(3).text_size(12).text_color(t.dim).child(label))
       .child(h_flex().flex_1().min_w(0).gap(6).items_center().flex_wrap()
         .when(Array.isArray(value), (el) => el.children(value)).when(!Array.isArray(value), (el) => el.child(value)));
   }
@@ -124,7 +127,8 @@ export class MrPreview {
         ]))))
       .when(Boolean(merge) || d.labels.length > 0, (el) => el.child(this.row(t, d.labels.length && !merge ? "标签" : "状态", [
         ...(merge ? [this.chip(t, MERGE_STATUS[merge] ?? merge, { bg: tint(mergeColor), fg: mergeColor })] : []),
-        ...d.labels.map((l) => this.chip(t, l.title, { bg: l.color, fg: l.textColor })),
+        ...d.labels.slice(0, LABELS_SHOWN).map((l) => this.chip(t, l.title, { bg: l.color, fg: l.textColor })),
+        ...(d.labels.length > LABELS_SHOWN ? [this.chip(t, `+${d.labels.length - LABELS_SHOWN}`)] : []),
       ])))
       .child(this.row(t, "审阅", [
         this.people(t, d.reviewers, "无审阅者"),

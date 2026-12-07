@@ -1,10 +1,13 @@
 # herdr-gitlab
 
+![GitLab](preview.png)
+
 [Herdr.app](https://herdr.dev) 的 GitLab 面板 mod：在右侧面板（与 Files / Changes 并列）显示当前终端所在仓库的 GitLab 信息。
 
-- **当前分支 Pipeline**：状态、耗时、各 stage；点 stage 展开 job，点 job 打开日志页
+- **当前分支 Pipeline**：状态、耗时、各 stage；点 stage 展开 job，点 job 看日志末尾 40 行（报错标红，可复制、重试）；
+  pipeline 失败时自动展开失败 job 的日志
 - **合并请求**：「我的 / 待我审 / 全部」过滤，当前分支的 MR 置顶高亮；点击用浏览器打开
-- 跟随焦点：切换 space、pane 或 `cd` 后自动换项目；60 秒刷新一次，有运行中 pipeline 时 15 秒
+- 跟随焦点：切换 space、pane 或 `cd` 后自动换项目，看过的仓库先显示缓存再后台刷新；60 秒刷新一次，有运行中 pipeline 时 15 秒
 - 远程 space（`hc machine`）在那台机器上执行 `git` / `glab`
 - **MR 链接预览**：终端里 Cmd+点击（Linux/Windows 为 Ctrl+点击）GitLab MR 链接，弹窗显示状态、分支、diff 统计、pipeline、审阅与描述；
   点击来源就在该仓库时可「在新 tab 检出」（`glab mr checkout`）。glab 未登录的 host 照常交给浏览器
