@@ -47,8 +47,10 @@ export class Panel {
   tick(cx) {
     // Followed pipelines are checked even while the window is hidden: that is when a notice matters.
     const visible = window()?.visible !== false;
-    const own = visible && this.ctx?.remote ? this.cacheKey() : null;
-    cx.spawn(async () => { await this.watcher.poll(own); });
+    if (this.watcher.due()) {
+      const own = visible && this.ctx?.remote ? this.cacheKey() : null;
+      cx.spawn(async () => { await this.watcher.poll(own); });
+    }
     if (!this.ctx?.remote || this.loading || !visible) return;
     const running = this.data?.pipeline && ACTIVE.has(this.data.pipeline.status);
     if (Date.now() - this.fetchedAt >= (running ? RUNNING_MS : IDLE_MS)) this.load(cx);
@@ -167,19 +169,19 @@ export class Panel {
     if (this.openLogs.has(j.id)) { this.openLogs.delete(j.id); cx.notify(); return; }
     this.openLogs.add(j.id);
     const known = this.traces.get(j.id);
-    if (!known || known.state === "error") this.loadTrace(j, cx);
+    if (!known || known.state === "error" || known.status !== j.status || ACTIVE.has(j.status)) this.loadTrace(j, cx);
     cx.notify();
   }
 
   loadTrace(j, cx) {
     const { host, path } = this.ctx.remote, on = this.ctx.on;
-    this.traces.set(j.id, { state: "loading" });
+    this.traces.set(j.id, { state: "loading", status: j.status });
     cx.spawn(async (cx) => {
       try {
         const lines = await fetchTrace({ host, path, jobId: j.id, on });
-        this.traces.set(j.id, { state: "ok", lines, scroll: ScrollHandle.new(), toBottom: true });
+        this.traces.set(j.id, { state: "ok", status: j.status, lines, scroll: ScrollHandle.new(), toBottom: true });
       } catch (e) {
-        this.traces.set(j.id, { state: "error", error: e });
+        this.traces.set(j.id, { state: "error", status: j.status, error: e });
       }
       cx.notify();
     });

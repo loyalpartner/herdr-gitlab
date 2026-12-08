@@ -5,7 +5,7 @@ import { fetchPipeline } from "./gitlab.js";
 import { ACTIVE, STATUS_TEXT, dur } from "./ui.js";
 
 const POLL_MS = 15000, MAX_AGE_MS = 6 * 3600 * 1000, MAX_WATCHED = 20, MAX_NOTICES = 20;
-const LEVEL = { success: "success", failed: "error", canceled: "warning" };
+const LEVEL = { success: "success", failed: "error", canceled: "warning", manual: "warning" };
 
 function loadMap(name) {
   try { return new Map(JSON.parse(localStorage.getItem(name) ?? "[]")); } catch { return new Map(); }
@@ -14,16 +14,12 @@ function loadMap(name) {
 export class Watcher {
   constructor() {
     this.watched = loadMap("watch");   // [on, host, path, branch] -> { on, host, path, branch, iid, since }
-    this.notices = loadMap("notices"); // notice id -> pipeline URL, for the toast's click
     this.busy = false;
     this.polledAt = 0;
   }
 
   save() {
-    try {
-      localStorage.setItem("watch", JSON.stringify([...this.watched]));
-      localStorage.setItem("notices", JSON.stringify([...this.notices]));
-    } catch { /* full or unavailable */ }
+    try { localStorage.setItem("watch", JSON.stringify([...this.watched])); } catch { /* full or unavailable */ }
   }
 
   // The newest pipeline of a branch, as just fetched: follow it while it runs, report it when it ends.
@@ -45,9 +41,13 @@ export class Watcher {
   }
 
   report(w, p) {
-    const id = String(Date.now());
-    this.notices.set(id, p.url);
-    while (this.notices.size > MAX_NOTICES) this.notices.delete(this.notices.keys().next().value);
+    // The toast's action is a bare command name: keep the URL under an id, in localStorage so any
+    // copy of the panel (a new one after a layout switch) can answer the click.
+    const notices = loadMap("notices");
+    const id = String(Math.max(Date.now(), ...[...notices.keys()].map((k) => Number(k) + 1)));
+    notices.set(id, p.url);
+    while (notices.size > MAX_NOTICES) notices.delete(notices.keys().next().value);
+    try { localStorage.setItem("notices", JSON.stringify([...notices])); } catch { /* full or unavailable */ }
     notify({
       title: `${w.path.split("/").pop()} · Pipeline ${STATUS_TEXT[p.status] ?? p.status}`,
       body: [w.branch, `#${p.iid}`, dur(p.duration)].filter(Boolean).join(" · "),
@@ -60,12 +60,16 @@ export class Watcher {
 
   urlOf(command) {
     const m = /^open-(\d+)$/.exec(command);
-    return m ? this.notices.get(m[1]) ?? null : null;
+    return m ? loadMap("notices").get(m[1]) ?? null : null;
+  }
+
+  due() {
+    return !this.busy && this.watched.size > 0 && Date.now() - this.polledAt >= POLL_MS;
   }
 
   // Check every followed pipeline but `skip` (the one the panel is refreshing itself).
   async poll(skip) {
-    if (this.busy || Date.now() - this.polledAt < POLL_MS || !this.watched.size) return;
+    if (!this.due()) return;
     this.busy = true;
     try {
       for (const [key, w] of [...this.watched]) {

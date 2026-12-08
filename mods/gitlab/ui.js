@@ -4,7 +4,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { exec, window } from "herdr";
 
-export const ACTIVE = new Set(["running", "pending", "created", "preparing", "waiting_for_resource", "waiting_for_callback"]);
+export const ACTIVE = new Set(["running", "pending", "created", "preparing", "waiting_for_resource", "waiting_for_callback", "canceling"]);
 export const SPINNER = "mods/workspace-chrome/spinner.svg";
 
 export const icon = (name, size, color) => svg(`mods/gitlab/icons/${name}.svg`).size(size).flex_none().text_color(color);

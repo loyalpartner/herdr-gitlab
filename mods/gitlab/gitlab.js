@@ -72,6 +72,9 @@ export function parseMrUrl(url) {
   return m ? { host: m[1], path: m[2], iid: m[3], url } : null;
 }
 
+// https://host from a project's webUrl and fullPath (the instance may live under a sub-path).
+const originOf = (p) => p.webUrl.slice(0, p.webUrl.length - p.fullPath.length - 1);
+
 export class GlabError extends Error {
   constructor(kind, message) { super(message); this.kind = kind; }
 }
@@ -100,7 +103,7 @@ export async function fetchMr({ host, path, iid }) {
   const data = await graphql(host, MR_QUERY, { path, iid });
   const p = data.project, m = p?.mergeRequest;
   if (!m) throw new GlabError("notfound", `!${iid} 不存在或无权限`);
-  const origin = p.webUrl.slice(0, p.webUrl.length - p.fullPath.length - 1);
+  const origin = originOf(p);
   const pipe = m.headPipeline;
   return {
     project: p.fullPath, projectUrl: p.webUrl,
@@ -122,13 +125,12 @@ export async function fetchMr({ host, path, iid }) {
 
 export async function fetchProject({ host, path, ref, cwd, on }) {
   const data = await graphql(host, QUERY, { path, ref }, { cwd, on });
-  const body = { data };
-  const p = body.data.project;
+  const p = data.project;
   if (!p) throw new GlabError("notfound", `项目 ${path} 不存在或无权限`);
-  const origin = p.webUrl.slice(0, p.webUrl.length - p.fullPath.length - 1);
+  const origin = originOf(p);
   const pipe = p.pipelines.nodes[0] ?? null;
   return {
-    me: body.data.currentUser?.username ?? null,
+    me: data.currentUser?.username ?? null,
     path: p.fullPath,
     webUrl: p.webUrl,
     origin,
@@ -161,8 +163,7 @@ export async function fetchPipeline({ host, path, ref, on }) {
   const p = (await graphql(host, PIPE_QUERY, { path, ref }, { on })).project;
   const n = p?.pipelines.nodes[0];
   if (!n) return null;
-  const origin = p.webUrl.slice(0, p.webUrl.length - p.fullPath.length - 1);
-  return { iid: n.iid, status: n.status.toLowerCase(), url: origin + n.path, duration: n.duration };
+  return { iid: n.iid, status: n.status.toLowerCase(), url: originOf(p) + n.path, duration: n.duration };
 }
 
 const enc = (path) => encodeURIComponent(path);
