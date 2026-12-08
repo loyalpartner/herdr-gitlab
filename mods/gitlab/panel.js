@@ -6,7 +6,7 @@ import { remoteOf, loggedIn, fetchProject, fetchTrace, retryJob, ERROR_LINE } fr
 import { Watcher } from "./watch.js";
 import { ACTIVE, SPINNER, ago, dur, openUrl, copyText, icon, tint, statusIcon, statusPill, stageBar, iconButton, segmented } from "./ui.js";
 
-const IDLE_MS = 60000, RUNNING_MS = 15000, TICK_MS = 5000, FRESH_MS = 30000, CACHE_MAX = 30;
+const IDLE_MS = 60000, RUNNING_MS = 15000, TICK_MS = 5000, FRESH_MS = 30000, STUCK_MS = 10000, CACHE_MAX = 30;
 
 function location() {
   const space = spaces().find((s) => s.active), f = focused();
@@ -45,6 +45,8 @@ export class Panel {
   }
 
   tick(cx) {
+    // A task cancelled mid-read (a reload, a stranded exec) would leave 读取仓库… forever: read again.
+    if (this.ctx?.cwd && this.ctx.remote === undefined && Date.now() - this.ctx.since > STUCK_MS) this.retarget(location(), cx, true);
     // Followed pipelines are checked even while the window is hidden: that is when a notice matters.
     const visible = window()?.visible !== false;
     if (this.watcher.due()) {
@@ -57,11 +59,11 @@ export class Panel {
   }
 
   // The focused folder changed. Show what is cached for it at once, then refresh in the background.
-  retarget(loc, cx) {
+  retarget(loc, cx, again = false) {
     const key = JSON.stringify([loc.on, loc.cwd, loc.branch]);
-    if (this.ctx?.key === key) return;
+    if (this.ctx?.key === key && !again) return;
     const known = loc.cwd ? this.remotes.get(JSON.stringify([loc.on, loc.cwd])) : null;
-    this.ctx = { key, ...loc, remote: known ? known.remote : undefined, url: known?.url ?? null };
+    this.ctx = { key, ...loc, remote: known ? known.remote : undefined, url: known?.url ?? null, since: Date.now() };
     const cached = this.cached();
     if (this.data?.path !== cached?.data.path) this.expanded.clear();
     this.data = cached?.data ?? null;
