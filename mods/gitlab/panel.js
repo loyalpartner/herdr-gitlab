@@ -302,7 +302,9 @@ export class Panel {
       .child(div().text_size(11.5).text_color(t.dim).child([dur(p.duration), ago(p.created)].filter(Boolean).join(" · ")));
     const stages = p.stages.map((s) => {
       const open = this.expanded.has(s.name);
-      const done = s.jobs.filter((j) => j.status === "success").length;
+      // Passed the way GitLab counts it: a skipped job or an allowed failure doesn't hold the stage back.
+      const done = s.jobs.filter((j) => j.status === "success" || j.status === "skipped"
+        || (j.allowFailure && !ACTIVE.has(j.status) && j.status !== "created")).length;
       const row = h_flex().id(`gl-stage-${s.name}`).h(30).px(8).mx(4).gap(8).items_center().rounded(7).cursor_pointer()
         .hover((st) => st.bg(t.hover))
         .on_click((_e, cx) => { open ? this.expanded.delete(s.name) : this.expanded.add(s.name); cx.notify(); })

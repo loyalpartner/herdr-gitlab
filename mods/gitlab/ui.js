@@ -89,8 +89,9 @@ export function ago(iso) {
   return new Date(iso).toLocaleDateString();
 }
 
+// A pipeline cancelled before it ran reports 0: show nothing rather than "0s".
 export function dur(sec) {
-  if (sec == null) return "";
+  if (!sec) return "";
   if (sec < 60) return `${sec}s`;
   const m = Math.floor(sec / 60);
   return m < 60 ? `${m}m ${String(sec % 60).padStart(2, "0")}s` : `${Math.floor(m / 60)}h ${m % 60}m`;

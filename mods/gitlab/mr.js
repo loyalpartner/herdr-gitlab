@@ -121,7 +121,7 @@ export class MrPreview {
       .when(Boolean(p), (el) => el.child(h_flex().id("mr-pipe").cursor_pointer().on_click(() => openUrl(p.url))
         .child(this.row(t, "Pipeline", [
           statusPill(t, p.status),
-          div().text_size(12).text_color(t.dim).child(`#${p.iid}${p.duration != null ? " · " + dur(p.duration) : ""}`),
+          div().text_size(12).text_color(t.dim).child([`#${p.iid}`, dur(p.duration)].filter(Boolean).join(" · ")),
           div().w(120).child(stageBar(t, p.stages)),
           icon("external", 12, t.dim),
         ]))))

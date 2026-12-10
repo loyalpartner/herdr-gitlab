@@ -17,7 +17,7 @@ const QUERY = `query($path: ID!, $ref: String!) {
     pipelines(ref: $ref, first: 1) {
       nodes {
         iid status path duration createdAt
-        stages { nodes { name status jobs { nodes { name status webPath duration } } } }
+        stages { nodes { name status jobs { nodes { name status webPath duration allowFailure } } } }
       }
     }
   }
@@ -31,16 +31,16 @@ export function parseRemote(url) {
   return m ? { host: m[1], path: m[2] } : null;
 }
 
-// Hosts glab is logged in to, per machine. A failed check is retried next time: the person may log in meanwhile.
-const authed = new Map();
-export function loggedIn(host, on = null) {
+// Hosts glab is logged in to, per machine. Only answers are kept, never a pending check: the module
+// outlives the task that started one, and a cancelled task's exec never settles. A "no" is asked
+// again next time: the person may log in meanwhile.
+const authed = new Set();
+export async function loggedIn(host, on = null) {
   const key = `${on ?? ""}|${host}`;
-  if (!authed.has(key)) {
-    const check = exec("glab", ["auth", "status", "--hostname", host], { on, timeout: 5000 }).then((r) => r.code === 0, () => false);
-    authed.set(key, check);
-    check.then((ok) => { if (!ok) authed.delete(key); });
-  }
-  return authed.get(key);
+  if (authed.has(key)) return true;
+  const ok = await exec("glab", ["auth", "status", "--hostname", host], { on, timeout: 5000 }).then((r) => r.code === 0, () => false);
+  if (ok) authed.add(key);
+  return ok;
 }
 
 export async function remoteOf(cwd, on) {
@@ -148,7 +148,7 @@ export async function fetchProject({ host, path, ref, cwd, on }) {
       stages: pipe.stages.nodes.map((s) => ({
         name: s.name, status: s.status.toLowerCase(),
         // Jobs that never started have no web path.
-        jobs: s.jobs.nodes.map((j) => ({ id: j.webPath?.match(/\/jobs\/(\d+)/)?.[1] ?? null, name: j.name, status: j.status.toLowerCase(), url: j.webPath ? origin + j.webPath : origin + pipe.path, duration: j.duration })),
+        jobs: s.jobs.nodes.map((j) => ({ id: j.webPath?.match(/\/jobs\/(\d+)/)?.[1] ?? null, name: j.name, status: j.status.toLowerCase(), allowFailure: j.allowFailure, url: j.webPath ? origin + j.webPath : origin + pipe.path, duration: j.duration })),
       })),
     },
   };
